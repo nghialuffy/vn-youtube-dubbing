@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>YouTube Vietnamese Dubbing</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="header">
+    <img src="/icons/icon48.png" alt="icon" class="logo">
+    <div class="title">
+      <h1>VN Dubbing</h1>
+      <span class="subtitle">YouTube → Vietnamese</span>
+    </div>
+  </div>
+
+  <div class="status-bar" id="statusBar">
+    <div class="status-dot" id="statusDot"></div>
+    <span id="statusText">Off</span>
+  </div>
+
+  <div class="progress-row" id="progressRow" style="display:none">
+    <div class="progress-track">
+      <div class="progress-fill" id="progressFill"></div>
+    </div>
+    <span class="progress-label" id="progressLabel">0%</span>
+  </div>
+
+  <div class="section">
+    <label class="toggle-label">
+      <span>Enable Dubbing</span>
+      <div class="toggle-switch">
+        <input type="checkbox" id="enableToggle">
+        <span class="slider"></span>
+      </div>
+    </label>
+    <label class="toggle-label mute-toggle-label">
+      <span class="mute-toggle-text">Mute original audio</span>
+      <div class="toggle-switch toggle-switch-sm">
+        <input type="checkbox" id="muteOriginalToggle" checked>
+        <span class="slider"></span>
+      </div>
+    </label>
+  </div>
+
+  <div class="section" id="voiceSection">
+    <label class="field-label" for="voiceSelect">Vietnamese Voice</label>
+    <select id="voiceSelect" class="select">
+      <option value="0">Vĩnh (Nam miền Nam)</option>
+      <option value="1">Bình (Nam miền Bắc)</option>
+      <option value="2">Tuyên (Nam miền Bắc)</option>
+      <option value="3">Đoan (Nữ miền Nam)</option>
+      <option value="4" selected>Ly (Nữ miền Bắc)</option>
+      <option value="5">Ngọc (Nữ miền Bắc)</option>
+    </select>
+  </div>
+
+  <!-- Server configuration section -->
+  <div class="section server-section">
+    <div class="server-header">
+      <label class="field-label" style="margin:0">Local Server</label>
+      <div class="server-status">
+        <div class="server-dot" id="serverDot"></div>
+        <span id="serverStatusText">Checking…</span>
+        <button class="recheck-btn" id="recheckBtn" title="Re-check server">↻</button>
+      </div>
+    </div>
+    <div class="server-url-row">
+      <input type="text" id="serverUrlInput" class="server-url-input" value="http://localhost:8000" placeholder="http://localhost:8000">
+    </div>
+    <label class="toggle-label server-toggle-label">
+      <span class="server-toggle-text">Use local server</span>
+      <div class="toggle-switch toggle-switch-sm">
+        <input type="checkbox" id="useServerToggle" checked>
+        <span class="slider"></span>
+      </div>
+    </label>
+  </div>
+
+  <div class="notice" id="aiNotice" style="display:none">
+    ⚠️ Chrome AI not available.<br>
+    Enable at <code>chrome://flags/#optimization-guide-on-device-model</code>
+  </div>
+
+  <div class="footer" id="modeFooter">
+    Mode: <strong id="activeMode">Detecting…</strong>
+  </div>
+
+  <script src="index.ts" type="module"></script>
+</body>
+</html>

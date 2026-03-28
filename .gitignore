@@ -1,0 +1,31 @@
+# ── Extension (built output & dependencies) ──────────────────────────────────
+extension/dist/
+extension/node_modules/
+
+# ── Server environment ────────────────────────────────────────────────────────
+server/.env
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+*.egg-info/
+
+# ── Logs & TTS cache ──────────────────────────────────────────────────────────
+server/logs/
+server/debug/
+
+# ── OS / editor ───────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+
+# ── Miscellaneous ─────────────────────────────────────────────────────────────
+extension/CLAUDE.md
+server/CLAUDE.md
+CLAUDE.md
+*/.ruff_cache/

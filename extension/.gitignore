@@ -1,0 +1,10 @@
+# Git
+node_modules/
+dist/
+
+# Local env
+.env
+.env.local
+
+# Build artifacts
+*.tsbuildinfo
