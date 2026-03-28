@@ -101,6 +101,8 @@ async function handleMessage(
   message: ExtensionMessage,
   sender: chrome.runtime.MessageSender
 ): Promise<unknown> {
+  // Prefer sender.tab.id (verified by Chrome) — only fall back to message.tabId
+  // for messages from the popup/background itself (which have no sender.tab).
   const tabId = sender.tab?.id ?? message.tabId;
 
   switch (message.type) {

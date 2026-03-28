@@ -15,7 +15,7 @@ import { DEFAULT_STATE } from '../shared/types';
 
 // ---- State ----
 let enabled = false;
-let speakerId = 1;
+let speakerId = DEFAULT_STATE.speakerId;
 let serverUrl = DEFAULT_STATE.serverUrl;
 let muteOriginal = DEFAULT_STATE.muteOriginal;
 
@@ -72,6 +72,7 @@ function onVideoRemoved(): void {
   currentVideo = null;
   pipelineRunning = false;
   tearDown();
+  postStatus('idle', 'Off');
 }
 
 function tearDown(): void {
@@ -133,7 +134,7 @@ async function runStreamingPipeline(video: HTMLVideoElement, videoId: string): P
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
-    let firstSegment = false;
+    let firstSegment = false;  // reset for each pipeline run
     let receivedCount = 0;
     let totalSegments = 0;
 
@@ -271,7 +272,11 @@ async function handleMessage(message: ExtensionMessage): Promise<unknown> {
         syncCtrl?.dispose();
         syncCtrl = null;
         if (currentVideo && currentVideoId) {
-          syncCtrl = new TTSSynchronizer(currentVideo, audioCtrl!);
+          if (!audioCtrl) {
+            audioCtrl = new AudioController(currentVideo);
+            if (muteOriginal) audioCtrl.mute();
+          }
+          syncCtrl = new TTSSynchronizer(currentVideo, audioCtrl);
           await runStreamingPipeline(currentVideo, currentVideoId);
         }
       }

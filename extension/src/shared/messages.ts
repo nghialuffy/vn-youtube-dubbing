@@ -18,7 +18,11 @@ export type MessageType =
   | 'SERVER_STATUS'
 
   // Lifecycle
-  | 'VIDEO_CHANGED';
+  | 'VIDEO_CHANGED'
+
+  // Offscreen document messages
+  | 'WHISPER_TRANSCRIBE'
+  | 'MODEL_READY';
 
 export interface BaseMessage {
   type: MessageType;
@@ -51,6 +55,17 @@ export interface VideoChangedMessage extends BaseMessage {
   videoId: string | null;
 }
 
+export interface WhisperTranscribeMessage extends BaseMessage {
+  type: 'WHISPER_TRANSCRIBE';
+  target: 'offscreen';
+  audioData: ArrayBuffer;
+}
+
+export interface ModelReadyMessage extends BaseMessage {
+  type: 'MODEL_READY';
+  modelName: string;
+}
+
 export type ExtensionMessage =
   | GetStateMessage
   | SetEnabledMessage
@@ -60,7 +75,9 @@ export type ExtensionMessage =
   | SetServerUrlMessage
   | CheckServerMessage
   | ServerStatusMessage
-  | VideoChangedMessage;
+  | VideoChangedMessage
+  | WhisperTranscribeMessage
+  | ModelReadyMessage;
 
 // ---- Helper: send message from content/popup to background ----
 export function sendToBackground<T extends ExtensionMessage>(

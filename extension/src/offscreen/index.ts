@@ -6,7 +6,7 @@
 // fallback when no subtitles are available on YouTube.
 // ============================================================
 
-import type { ExtensionMessage } from '../shared/messages';
+import type { ExtensionMessage, WhisperTranscribeMessage } from '../shared/messages';
 import type { SubtitleSegment } from '../shared/types';
 
 // ---- Whisper ASR (lazy-loaded) ----
@@ -19,7 +19,8 @@ async function loadWhisper(): Promise<void> {
   whisperLoading = true;
   try {
     const { pipeline } = await import('@xenova/transformers');
-    whisperPipeline = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    whisperPipeline = await (pipeline as any)('automatic-speech-recognition', 'Xenova/whisper-base', {
       dtype: 'q8',
     }) as typeof whisperPipeline;
     whisperLoading = false;
@@ -54,7 +55,7 @@ async function transcribeAudio(audioData: Float32Array): Promise<SubtitleSegment
 
 chrome.runtime.onMessage.addListener(
   (message: ExtensionMessage, _sender, sendResponse) => {
-    if (message.target !== 'offscreen') return false;
+    if (!('target' in message) || message.target !== 'offscreen') return false;
     handleOffscreenMessage(message).then(sendResponse).catch((err) => {
       console.error('[offscreen] Error:', err);
       sendResponse({ error: String(err) });
@@ -67,7 +68,8 @@ async function handleOffscreenMessage(message: ExtensionMessage): Promise<unknow
   switch (message.type) {
     case 'WHISPER_TRANSCRIBE': {
       try {
-        const audio = new Float32Array(message.audioData);
+        const msg = message as WhisperTranscribeMessage;
+        const audio = new Float32Array(msg.audioData);
         const segments = await transcribeAudio(audio);
         return { type: 'WHISPER_RESULT', segments };
       } catch (err) {

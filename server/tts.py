@@ -2,7 +2,9 @@
 VieNeu-TTS — on-device Vietnamese TTS.
 https://github.com/pnnbao97/VieNeu-TTS
 
-Uses the virtual env at /home/nghialuffy/.env/ where vieneu is installed.
+vieneu must be importable from the running Python environment.
+If vieneu lives in a separate venv, set VIENEU_VENV_SITE to its
+site-packages path, or activate that venv before starting the server.
 The model is downloaded automatically from HuggingFace on first run.
 
 Voice IDs:
@@ -44,6 +46,8 @@ import logging
 import os
 import struct
 import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -52,9 +56,26 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 # ---- Ensure the vieneu venv is on sys.path ----
-VENV_SITE = Path("/home/nghialuffy/.env/lib/python3.11/site-packages")
-if str(VENV_SITE) not in sys.path:
-    sys.path.insert(0, str(VENV_SITE))
+# Configurable via VIENEU_VENV_SITE env var; auto-detect from current Python
+# if not set and the default path doesn't exist.
+def _resolve_venv_site() -> Path | None:
+    env_override = os.environ.get("VIENEU_VENV_SITE", "").strip()
+    if env_override:
+        return Path(env_override)
+    # Default: same venv as the running interpreter
+    ver = sys.version_info
+    candidates = [
+        # Running inside the vieneu venv directly (same interpreter prefix)
+        Path(sys.prefix) / "lib" / f"python{ver.major}.{ver.minor}" / "site-packages",
+    ]
+    for p in candidates:
+        if p.exists():
+            return p
+    return None
+
+_venv_site = _resolve_venv_site()
+if _venv_site and str(_venv_site) not in sys.path:
+    sys.path.insert(0, str(_venv_site))
 
 # ---- Config ----
 
@@ -114,6 +135,10 @@ class VietTTS:
         self._voice_cache: dict[int, dict] = {}
         # In-memory WAV bytes cache — avoids disk reads for hot segments
         self._mem_cache: dict[str, bytes] = {}
+        # Lock protecting _mem_cache and cold-synthesis dedup
+        self._cache_lock = threading.Lock()
+        # Pending cold-synthesis events: cache_key → Event (for dedup)
+        self._pending: dict[str, threading.Event] = {}
         CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     @property
@@ -148,74 +173,139 @@ class VietTTS:
         """
         Synthesize Vietnamese text → WAV bytes.
 
-        Hot path (cache hit):  disk read  ~0 ms
         Hot path (mem  hit):   in-memory  ~0 ms
+        Hot path (disk hit):   disk read  ~1 ms
         Cold path:             full infer (model inference time)
+
+        Thread-safe: concurrent calls with the same (text, speaker_id) key
+        wait for the first caller to finish instead of duplicating work.
         """
+        if not self._ready or self._tts is None:
+            raise RuntimeError("TTS engine not loaded")
+
+        if speaker_id not in VOICE_LIST:
+            logger.warning("[tts] Unknown speaker_id=%d, falling back to default=%d", speaker_id, DEFAULT_VOICE_ID)
+            speaker_id = DEFAULT_VOICE_ID
+
         cache_key = hashlib.md5(f"{text}:{speaker_id}".encode()).hexdigest()
 
-        # 1. Memory cache (fastest)
-        if cache_key in self._mem_cache:
-            logger.debug("[tts] mem-cache hit for speaker_id=%d", speaker_id)
-            return self._mem_cache[cache_key]
+        # --- Fast path: check memory cache under lock ---
+        with self._cache_lock:
+            if cache_key in self._mem_cache:
+                logger.debug("[tts] mem-cache hit for speaker_id=%d", speaker_id)
+                value = self._mem_cache.pop(cache_key)
+                self._mem_cache[cache_key] = value  # move to end (LRU)
+                return value
 
-        # 2. Disk cache
+            # Check if another thread is already synthesising this key.
+            # If so, grab a reference to its event so we can wait.
+            if cache_key in self._pending:
+                event = self._pending[cache_key]
+            else:
+                event = None
+                # Register ourselves as the synthesiser for this key.
+                self._pending[cache_key] = threading.Event()
+
+        # --- Wait path: another thread is already synthesising ---
+        if event is not None:
+            event.wait()
+            # The synthesiser thread has finished; result should be in cache now.
+            with self._cache_lock:
+                if cache_key in self._mem_cache:
+                    value = self._mem_cache.pop(cache_key)
+                    self._mem_cache[cache_key] = value
+                    return value
+            # Fallback: disk (should not normally reach here)
+            wav_path = CACHE_DIR / f"{cache_key}.wav"
+            if wav_path.exists():
+                return wav_path.read_bytes()
+            raise RuntimeError(f"Synthesis result missing for key {cache_key}")
+
+        # --- Disk cache ---
         wav_path = CACHE_DIR / f"{cache_key}.wav"
         if wav_path.exists():
             t0 = time.perf_counter()
             data = wav_path.read_bytes()
             disk_ms = (time.perf_counter() - t0) * 1000
-            self._mem_cache[cache_key] = data
+            with self._cache_lock:
+                self._mem_cache[cache_key] = data
+                done_event = self._pending.pop(cache_key, None)
+            if done_event is not None:
+                done_event.set()
             logger.debug("[tts] disk-cache hit: %.1f ms  %d bytes  speaker=%d", disk_ms, len(data), speaker_id)
             return data
 
-        # 3. Cold synthesis
-        voice = self._get_voice(speaker_id)
+        # --- Cold synthesis ---
+        try:
+            voice = self._get_voice(speaker_id)
 
-        # Pre-normalize text once here; pass skip_normalize=True so VieNeu
-        # doesn't spend time normalizing again internally.
-        t0 = time.perf_counter()
-        normalized = self._tts.normalizer.normalize(text)  # type: ignore[union-attr]
-        norm_ms = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            normalized = self._tts.normalizer.normalize(text)  # type: ignore[union-attr]
+            norm_ms = (time.perf_counter() - t0) * 1000
 
-        t0 = time.perf_counter()
-        audio: np.ndarray = self._tts.infer(  # type: ignore[union-attr]
-            text=normalized,
-            voice=voice,
-            skip_normalize=True,
-        )
-        infer_ms = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            audio: np.ndarray = self._tts.infer(  # type: ignore[union-attr]
+                text=normalized,
+                voice=voice,
+                skip_normalize=True,
+            )
+            infer_ms = (time.perf_counter() - t0) * 1000
 
-        t0 = time.perf_counter()
-        wav_bytes = _ndarray_to_wav(audio, sample_rate=SAMPLE_RATE)
-        encode_ms = (time.perf_counter() - t0) * 1000
+            t0 = time.perf_counter()
+            wav_bytes = _ndarray_to_wav(audio, sample_rate=SAMPLE_RATE)
+            encode_ms = (time.perf_counter() - t0) * 1000
 
-        # Store on disk and in memory
-        wav_path.write_bytes(wav_bytes)
-        self._mem_cache[cache_key] = wav_bytes
+            # Atomic write: write to temp file then rename so readers never
+            # see a partially-written file (avoids the disk-cache race condition).
+            tmp_fd, tmp_path = tempfile.mkstemp(dir=CACHE_DIR, suffix=".wav.tmp")
+            try:
+                with os.fdopen(tmp_fd, "wb") as f:
+                    f.write(wav_bytes)
+                os.replace(tmp_path, wav_path)  # atomic on POSIX
+            except Exception:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+                raise
 
-        # Evict oldest memory-cache entry if over limit
-        if len(self._mem_cache) > MEM_CACHE_SIZE:
-            oldest = next(iter(self._mem_cache))
-            del self._mem_cache[oldest]
+            # Store in memory cache with LRU eviction.
+            # Insert first, then evict the oldest entry if over limit.
+            # Move-to-end FIRST so it's never the eviction candidate.
+            with self._cache_lock:
+                # Insert / move to end (most-recently-used position)
+                self._mem_cache.pop(cache_key, None)
+                self._mem_cache[cache_key] = wav_bytes
+                # Evict the least-recently-used entry if over limit
+                while len(self._mem_cache) > MEM_CACHE_SIZE:
+                    lru_key = next(iter(self._mem_cache))
+                    del self._mem_cache[lru_key]
 
-        logger.info(
-            "[tts] cold synthesis: norm=%.1f ms | infer=%.0f ms | encode=%.1f ms | "
-            "total=%.0f ms | %d bytes | speaker=%d | backbone=%s | %r",
-            norm_ms, infer_ms, encode_ms,
-            norm_ms + infer_ms + encode_ms,
-            len(wav_bytes), speaker_id, BACKBONE_DEVICE, text[:60],
-        )
-        return wav_bytes
+            logger.info(
+                "[tts] cold synthesis: norm=%.1f ms | infer=%.0f ms | encode=%.1f ms | "
+                "total=%.0f ms | %d bytes | speaker=%d | backbone=%s | %r",
+                norm_ms, infer_ms, encode_ms,
+                norm_ms + infer_ms + encode_ms,
+                len(wav_bytes), speaker_id, BACKBONE_DEVICE, text[:60],
+            )
+            return wav_bytes
+        finally:
+            # Always signal waiting threads, even if synthesis failed
+            with self._cache_lock:
+                done_event = self._pending.pop(cache_key, None)
+            if done_event is not None:
+                done_event.set()
 
     # ---- Internal ----
 
     def _get_voice(self, voice_id: int) -> dict:
         """Return preset voice dict, loading once and caching in memory."""
+        if voice_id not in VOICE_LIST:
+            logger.warning("[tts] Unknown voice_id=%d, falling back to default=%d", voice_id, DEFAULT_VOICE_ID)
+            voice_id = DEFAULT_VOICE_ID
         if voice_id in self._voice_cache:
             return self._voice_cache[voice_id]
-
-        _, preset_id = VOICE_LIST.get(voice_id, VOICE_LIST[DEFAULT_VOICE_ID])
+        _, preset_id = VOICE_LIST[voice_id]
         logger.info("Loading voice preset '%s' …", preset_id)
         voice = self._tts.get_preset_voice(preset_id)  # type: ignore[union-attr]
         self._voice_cache[voice_id] = voice

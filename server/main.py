@@ -21,7 +21,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from subtitles import fetch_subtitles
 from translator import (
@@ -45,12 +45,12 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="YouTube VN Dubbing Server", version="1.0.0")
 
-# Allow requests from Chrome extension (chrome-extension://*) and localhost
+# Allow requests from Chrome extension and localhost only
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origin_regex=r"(chrome-extension://[a-z0-9]{32}|https?://localhost(:\d+)?|https?://127\.0\.0\.1(:\d+)?|https?://www\.youtube\.com)",
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Accept"],
 )
 
 # Singleton TTS engine — loads VietTTS model at startup
@@ -68,6 +68,20 @@ CACHE_DIR.mkdir(parents=True, exist_ok=True)
 class PipelineRequest(BaseModel):
     videoId: str
     speakerId: int = 0
+
+    @field_validator("videoId")
+    @classmethod
+    def validate_video_id(cls, v: str) -> str:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,20}", v):
+            raise ValueError("Invalid YouTube video ID format")
+        return v
+
+    @field_validator("speakerId")
+    @classmethod
+    def validate_speaker_id(cls, v: int) -> int:
+        if not 0 <= v <= 5:
+            raise ValueError(f"speakerId must be between 0 and 5, got {v}")
+        return v
 
 
 class SubtitleSegmentOut(BaseModel):
@@ -123,6 +137,12 @@ async def _pipeline_stream_generator(
     loop = asyncio.get_event_loop()
     pipeline_start = time.perf_counter()
 
+    # Build the base URL for serving audio files back to the extension.
+    # Prefer the Host header so it works regardless of the configured bind address.
+    host = request.headers.get("host", "localhost:8000")
+    scheme = request.url.scheme or "http"
+    audio_base_url = f"{scheme}://{host}"
+
     async def disconnected() -> bool:
         return await request.is_disconnected()
 
@@ -147,27 +167,35 @@ async def _pipeline_stream_generator(
 
     # 2. Translation producer — runs concurrently, 1 segment ahead of TTS
     #    Queue holds (index, vi_text, translate_ms) tuples; sentinel is None.
-    #    A rolling context (previous translated text, capped by OLLAMA_CONTEXT_CHARS)
-    #    is threaded through each call so the model stays consistent.
     translate_queue: asyncio.Queue = asyncio.Queue(maxsize=2)
     stop_event = asyncio.Event()
 
     async def _translate_producer() -> None:
-        from translator import _trim_context  # local import avoids circular refs
-        rolling_context = ""
+        # Keep the last 2 translated segments as context: "EN → VI" pairs
+        recent: list[tuple[str, str]] = []
         for idx, seg in enumerate(subtitle_segments):
             if stop_event.is_set():
                 break
+            context = "\n".join(f"{en} → {vi}" for en, vi in recent)
             t0 = time.perf_counter()
-            vi_text = await translate_single_async(seg["text"], context=rolling_context)
+            vi_text = await translate_single_async(seg["text"], context=context)
             tr_ms = (time.perf_counter() - t0) * 1000
-            rolling_context = _trim_context(rolling_context + " " + vi_text)
             logger.debug(
                 "[stream] seg %d/%d translate: %.0f ms  %r → %r",
                 idx + 1, total, tr_ms, seg["text"][:50], vi_text[:50],
             )
-            await translate_queue.put((idx, vi_text, tr_ms))
-        await translate_queue.put(None)  # sentinel
+            recent.append((seg["text"], vi_text))
+            if len(recent) > 2:
+                recent.pop(0)
+            # Use a loop so we can respect stop_event even when the queue is full
+            while not stop_event.is_set():
+                try:
+                    translate_queue.put_nowait((idx, vi_text, tr_ms))
+                    break
+                except asyncio.QueueFull:
+                    await asyncio.sleep(0.05)
+        if not stop_event.is_set():
+            await translate_queue.put(None)  # sentinel
 
     producer_task = asyncio.create_task(_translate_producer())
 
@@ -208,7 +236,7 @@ async def _pipeline_stream_generator(
                     tts_total_ms += tts_ms
 
                     cache_key = hashlib.md5(f"{vi_text}:{req.speakerId}".encode()).hexdigest()
-                    audio_url = f"http://localhost:8000/audio/{cache_key}.wav"
+                    audio_url = f"{audio_base_url}/audio/{cache_key}.wav"
 
                     if tts_ms < 5:
                         tts_cache_hits += 1

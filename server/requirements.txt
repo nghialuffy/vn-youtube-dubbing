@@ -4,4 +4,6 @@ numpy>=1.26.0
 requests>=2.31.0
 yt-dlp>=2024.1.0
 huggingface-hub>=0.23.0
-# vieneu is installed in /home/nghialuffy/.env/ — run server with that venv active
+# vieneu must be importable from the active Python environment.
+# Install it in the same venv as the other deps, or set VIENEU_VENV_SITE
+# to point to its site-packages directory (see tts.py / .env.example).

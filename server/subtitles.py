@@ -196,7 +196,9 @@ def _parse_xml(xml_text: str) -> list[SubtitleSegment]:
     """Parse YouTube timedtext XML (both srv3 <p t=...> and plain <text start=...> formats)."""
     segments: list[SubtitleSegment] = []
     try:
-        root = ET.fromstring(xml_text)
+        # Python's expat-based ET.fromstring is safe against XXE by default
+        # (external entities are not resolved).  Wrap bytes to avoid BOM issues.
+        root = ET.fromstring(xml_text.encode("utf-8") if isinstance(xml_text, str) else xml_text)
 
         # srv3 format: <timedtext><body><p t="ms" d="ms">...</p></body></timedtext>
         p_elements = root.findall(".//p[@t]")
@@ -216,8 +218,11 @@ def _parse_xml(xml_text: str) -> list[SubtitleSegment]:
 
         # Plain timedtext: <text start="s" dur="s">text</text>
         for el in root.findall(".//text"):
-            start = float(el.get("start", "0"))
-            dur = float(el.get("dur", "2"))
+            try:
+                start = float(el.get("start", "0"))
+                dur = float(el.get("dur", "2"))
+            except ValueError:
+                continue
             text = (el.text or "").strip()
             if not text:
                 continue
@@ -252,12 +257,19 @@ def _merge_short(segments: list[SubtitleSegment], min_dur: float = 0.3) -> list[
     """Merge segments shorter than min_dur seconds into the next one."""
     merged: list[SubtitleSegment] = []
     i = 0
-    while i < len(segments):
-        seg = segments[i]
+    # Work on a shallow copy so we don't mutate the caller's list
+    segs = list(segments)
+    while i < len(segs):
+        seg = segs[i]
         dur = seg["endTime"] - seg["startTime"]
-        if dur < min_dur and i < len(segments) - 1:
-            nxt = segments[i + 1]
-            segments[i + 1] = {
+        # Skip invalid segments where endTime ≤ startTime
+        if dur <= 0:
+            logger.debug("Skipping invalid segment (dur=%.3f): %r", dur, seg.get("text", ""))
+            i += 1
+            continue
+        if dur < min_dur and i < len(segs) - 1:
+            nxt = segs[i + 1]
+            segs[i + 1] = {
                 "startTime": nxt["startTime"],
                 "endTime": nxt["endTime"],
                 "text": seg["text"] + " " + nxt["text"],

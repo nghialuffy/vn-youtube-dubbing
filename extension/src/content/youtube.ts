@@ -90,8 +90,11 @@ export class YouTubeObserver {
 export function extractVideoId(url: string): string | null {
   try {
     const u = new URL(url);
-    if (u.hostname.includes('youtube.com')) {
-      return u.searchParams.get('v');
+    // Match youtube.com, www.youtube.com, m.youtube.com (mobile)
+    if (u.hostname === 'youtube.com' || u.hostname === 'www.youtube.com' || u.hostname === 'm.youtube.com') {
+      const videoId = u.searchParams.get('v');
+      // Validate: YouTube IDs are exactly 11 alphanumeric/dash/underscore chars
+      return videoId && /^[a-zA-Z0-9_-]{11}$/.test(videoId) ? videoId : null;
     }
   } catch {
     // ignore

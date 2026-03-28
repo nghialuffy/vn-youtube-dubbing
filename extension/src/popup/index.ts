@@ -60,8 +60,9 @@ function applyState(state: ExtensionState): void {
   // Model load progress
   if (state.status === 'loading_models' && state.modelLoadProgress < 100) {
     progressRow.style.display = 'flex';
-    progressFill.style.width = `${state.modelLoadProgress}%`;
-    progressLabel.textContent = `${state.modelLoadProgress}%`;
+    const pct = Math.max(0, Math.min(100, state.modelLoadProgress));
+    progressFill.style.width = `${pct}%`;
+    progressLabel.textContent = `${pct}%`;
   } else {
     progressRow.style.display = 'none';
   }
@@ -152,6 +153,9 @@ serverUrlInput.addEventListener('input', () => {
   urlDebounce = setTimeout(async () => {
     const serverUrl = serverUrlInput.value.trim();
     if (!serverUrl) return;
+    // Validate URL format before sending — prevents confusing "Server offline"
+    // error when the user has simply typed an invalid URL.
+    try { new URL(serverUrl); } catch { return; }
     setServerChecking();
     const tabId = await getActiveTabId();
     await sendToBackground({ type: 'SET_SERVER_URL', serverUrl, tabId });
@@ -209,4 +213,4 @@ async function init(): Promise<void> {
   }
 }
 
-init();
+init().catch(console.error);

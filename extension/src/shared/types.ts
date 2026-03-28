@@ -56,7 +56,7 @@ export const DEFAULT_STATE: ExtensionState = {
   enabled: false,
   status: 'idle',
   statusMessage: 'Off',
-  speakerId: 0, // female_0 default
+  speakerId: 4, // Ly (nữ miền Bắc) — default
   modelLoadProgress: 0,
   translatorAvailable: false,
   valtecReady: false,
